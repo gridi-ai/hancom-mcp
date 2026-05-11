@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import logging
 from pathlib import Path
@@ -289,12 +291,10 @@ def insert_image(
     height_mm: float,
     section_index: int = 0,
 ) -> str:
-    """문서에 인라인 이미지(treat-as-char) 단락을 추가합니다 (B-01 MVP).
+    """파일 경로의 이미지를 인라인(treat-as-char) 단락으로 추가합니다.
 
     PNG/JPEG 만 지원. width_mm·height_mm 는 한컴 뷰어 표시 크기.
-    create_document 로 만든 빈 문서 → insert_image → save_document 흐름을
-    가정한다. 변환된 HWPX(`open_document` 후 patched 저장) 에 이미지 추가는
-    별도 백로그에서 다룬다.
+    이미지 바이트를 직접 전달하려면 ``insert_image_data`` 를 사용하세요.
     """
     doc = _get_doc(doc_id)
     para = editor.insert_image(
@@ -305,18 +305,70 @@ def insert_image(
         section_index=section_index,
     )
     assert para.image is not None  # editor always sets it on success
-    return _dump(
-        {
-            "status": "inserted",
-            "section": section_index,
-            "paragraph_id": para.id,
-            "bin_data_id": para.image.bin_data_id,
-            "href": para.image.href,
-            "media_type": para.image.media_type,
-            "width_mm": para.image.width_mm,
-            "height_mm": para.image.height_mm,
-        }
+    return _dump(_image_para_result(para, section_index))
+
+
+@mcp.tool()
+def insert_image_data(
+    doc_id: str,
+    image_base64: str,
+    suffix: str,
+    width_mm: float,
+    height_mm: float,
+    section_index: int = 0,
+) -> str:
+    """base64 로 직접 전달된 이미지 바이트를 인라인 단락으로 추가합니다.
+
+    Args:
+        image_base64: 이미지 바이트의 base64 인코딩. ``data:image/...;base64,``
+            접두사가 붙어 있어도 자동으로 떼어냅니다.
+        suffix: ``.png`` / ``.jpg`` / ``.jpeg`` 중 하나. 미디어 타입과
+            BinData 경로 결정에 사용됨.
+
+    파일 시스템을 거치지 않으므로 원격 서비스나 폼 업로드처럼 임시 파일이
+    없는 워크플로우에서 그대로 사용 가능. 8MB 이상의 base64 입력은
+    ``ValueError`` 로 거절합니다 (한컴 뷰어 성능 보호).
+    """
+    if len(image_base64) > 8 * 1024 * 1024:
+        raise ValueError(
+            f"image_base64 too large ({len(image_base64)} chars, max 8MB)"
+        )
+    payload = image_base64.strip()
+    if payload.startswith("data:"):
+        # data:image/png;base64,<...>
+        try:
+            payload = payload.split(",", 1)[1]
+        except IndexError as e:
+            raise ValueError("data:image URL is missing the base64 payload") from e
+    try:
+        image_bytes = base64.b64decode(payload, validate=True)
+    except binascii.Error as e:
+        raise ValueError(f"invalid base64 payload: {e}") from e
+
+    doc = _get_doc(doc_id)
+    para = editor.insert_image_bytes(
+        doc,
+        image_bytes=image_bytes,
+        suffix=suffix,
+        width_mm=width_mm,
+        height_mm=height_mm,
+        section_index=section_index,
     )
+    assert para.image is not None
+    return _dump(_image_para_result(para, section_index))
+
+
+def _image_para_result(para, section_index: int) -> dict:
+    return {
+        "status": "inserted",
+        "section": section_index,
+        "paragraph_id": para.id,
+        "bin_data_id": para.image.bin_data_id,
+        "href": para.image.href,
+        "media_type": para.image.media_type,
+        "width_mm": para.image.width_mm,
+        "height_mm": para.image.height_mm,
+    }
 
 
 @mcp.tool()

@@ -100,29 +100,55 @@ def insert_image(
     height_mm: float,
     section_index: int = 0,
 ) -> Paragraph:
-    """Append a new paragraph carrying an inline image (B-01 MVP).
+    """Append a new paragraph carrying an inline image read from disk.
 
-    Supports PNG and JPEG; the anchor mode is treat-as-char (image flows
-    inline with text). Bytes are read once and stashed on the document under
-    ``BinData/imageN.<ext>``; the writer emits the corresponding manifest,
-    header binDataList, and ``<hp:pic>`` markup at save time.
-
-    MVP scope: only fresh documents (``create_document``). Inserting into a
-    doc that was loaded from disk and already carries pre-existing
-    ``BinData/`` entries raises ``RuntimeError`` because our id allocator
-    does not yet read those entries — patched-save image insertion is
-    tracked separately.
+    Thin wrapper over :func:`insert_image_bytes` — see that function for the
+    in-memory variant (callers without a filesystem path).
     """
     src = Path(image_path)
     if not src.exists():
         raise FileNotFoundError(f"Image not found: {image_path}")
-    suffix = src.suffix.lower()
+    return insert_image_bytes(
+        doc,
+        image_bytes=src.read_bytes(),
+        suffix=src.suffix.lower(),
+        width_mm=width_mm,
+        height_mm=height_mm,
+        section_index=section_index,
+    )
+
+
+def insert_image_bytes(
+    doc: HwpxDocument,
+    image_bytes: bytes,
+    suffix: str,
+    width_mm: float,
+    height_mm: float,
+    section_index: int = 0,
+) -> Paragraph:
+    """Append a new paragraph carrying an inline image given as raw bytes.
+
+    Supports PNG and JPEG; the anchor mode is treat-as-char (image flows
+    inline with text). Bytes are stashed on the document under
+    ``BinData/imageN.<ext>``; the writer emits the corresponding manifest,
+    header binDataList, and ``<hp:pic>`` markup at save time.
+
+    `suffix` is the file extension including the leading dot (".png" /
+    ".jpg" / ".jpeg"); it determines the media type and the BinData href.
+
+    MVP scope: only fresh documents (``create_hwpx``). Inserting into a doc
+    loaded from disk that already carries ``BinData/`` entries raises
+    ``RuntimeError`` because the id allocator does not read those entries.
+    """
+    suffix = suffix.lower()
     media = _IMAGE_MEDIA_TYPES.get(suffix)
     if media is None:
         raise ValueError(
             f"Unsupported image extension {suffix!r}; "
             f"expected one of {sorted(_IMAGE_MEDIA_TYPES)}"
         )
+    if not image_bytes:
+        raise ValueError("image_bytes is empty")
 
     section = _require_section(doc, section_index)
     next_bin_id = (
@@ -139,13 +165,11 @@ def insert_image(
     )
     href = f"BinData/image{next_bin_id}{suffix}"
     if href in doc.raw_zip:
-        # Pre-existing BinData/* from a loaded HWPX would be silently
-        # overwritten — refuse rather than corrupt the original asset.
         raise RuntimeError(
             f"BinData entry {href!r} already exists in doc.raw_zip; "
             "insert_image on documents loaded from disk is not yet supported."
         )
-    doc.raw_zip[href] = src.read_bytes()
+    doc.raw_zip[href] = image_bytes
 
     image = InlineImage(
         bin_data_id=next_bin_id,
