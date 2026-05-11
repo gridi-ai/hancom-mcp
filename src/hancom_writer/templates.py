@@ -128,6 +128,27 @@ def manifest_xml_with_images(images: list[dict] | None = None) -> str:
     )
 
 
+def set_sec_count(header_xml: bytes, section_count: int) -> bytes:
+    """Patch <hh:head ... secCnt="N"> to match the actual section count.
+
+    The templates hardcode secCnt="1" because most callers ship single-section
+    docs. When the writer emits more than one section, Hancom Office trusts
+    the header's secCnt over the spine and silently ignores extra sections —
+    that's the "only the cover shows" failure mode.
+    """
+    if section_count < 1:
+        section_count = 1
+    needle = b' secCnt="'
+    start = header_xml.find(needle)
+    if start == -1:
+        return header_xml
+    val_start = start + len(needle)
+    end = header_xml.find(b'"', val_start)
+    if end == -1:
+        return header_xml
+    return header_xml[:val_start] + str(section_count).encode("ascii") + header_xml[end:]
+
+
 def inject_bin_data_list(header_xml: bytes, images: list[dict]) -> bytes:
     """Splice a <hh:binDataList> into header.xml's <hh:refList> (B-01).
 

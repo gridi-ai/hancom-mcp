@@ -273,6 +273,7 @@ def _build_new_zip(doc: HwpxDocument) -> bytes:
     header_bytes = doc.raw_zip.get(
         "Contents/header.xml", T.HEADER_XML.encode("utf-8")
     )
+    header_bytes = T.set_sec_count(header_bytes, max(1, len(doc.sections)))
     entries["Contents/header.xml"] = T.inject_bin_data_list(header_bytes, images)
     entries["Scripts/headerScripts"] = T.HEADER_SCRIPTS
     entries["Scripts/sourceScripts"] = T.SOURCE_SCRIPTS
