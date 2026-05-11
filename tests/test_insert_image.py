@@ -225,6 +225,8 @@ def test_save_emits_pic_element_in_section_xml(tmp_path: Path) -> None:
 
     with zipfile.ZipFile(out) as z:
         section = z.read("Contents/section0.xml").decode("utf-8")
-    # The image paragraph must carry a <hp:pic> element referencing binData id 1.
+    # The image paragraph must carry a <hp:pic> referencing the opf:item
+    # registered as "image1" in content.hpf. (The earlier <hp:img
+    # binDataIDRef="1"/> shape did not render in real Hancom Office.)
     assert "<hp:pic" in section
-    assert 'binDataIDRef="1"' in section
+    assert 'binaryItemIDRef="image1"' in section

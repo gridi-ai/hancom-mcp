@@ -21,17 +21,23 @@ def save_hwpx(doc: HwpxDocument, file_path: str) -> str:
     """Save a document to .hwpx, preserving original formatting when possible."""
     path = Path(file_path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    payload = dump_hwpx(doc)
+    path.write_bytes(payload)
+    return str(path.resolve())
 
+
+def dump_hwpx(doc: HwpxDocument) -> bytes:
+    """Serialize an HwpxDocument to in-memory HWPX bytes.
+
+    Equivalent to ``save_hwpx`` but returns the bytes instead of writing to
+    disk. Useful when the caller wants to upload directly to object storage.
+    """
     # A doc loaded from disk has the full zip (mimetype etc.). A doc created
     # via create_hwpx may have only a pre-populated header.xml (template
     # marker) — that still needs the full template-based build.
     if "mimetype" in doc.raw_zip:
-        payload = _build_patched_zip(doc)
-    else:
-        payload = _build_new_zip(doc)
-
-    path.write_bytes(payload)
-    return str(path.resolve())
+        return _build_patched_zip(doc)
+    return _build_new_zip(doc)
 
 
 # ---------------------------------------------------------------------------
@@ -76,7 +82,9 @@ def _ensure_standard_boilerplate(
     if "Scripts/sourceScripts" not in entries:
         entries["Scripts/sourceScripts"] = T.SOURCE_SCRIPTS
     if "META-INF/container.rdf" not in entries:
-        entries["META-INF/container.rdf"] = T.CONTAINER_RDF.encode("utf-8")
+        entries["META-INF/container.rdf"] = T.container_rdf(
+            section_count=max(1, len(doc.sections))
+        ).encode("utf-8")
 
 
 def _patch_section(root, section: Section) -> None:
@@ -246,7 +254,9 @@ def _build_new_zip(doc: HwpxDocument) -> bytes:
     entries["version.xml"] = T.VERSION_XML.encode("utf-8")
     entries["settings.xml"] = T.SETTINGS_XML.encode("utf-8")
     entries["META-INF/container.xml"] = T.CONTAINER_XML.encode("utf-8")
-    entries["META-INF/container.rdf"] = T.CONTAINER_RDF.encode("utf-8")
+    entries["META-INF/container.rdf"] = T.container_rdf(
+        section_count=max(1, len(doc.sections))
+    ).encode("utf-8")
 
     # B-01: collect inline images so manifest, header, and BinData/* stay
     # consistent for the same set of pictures.
@@ -255,7 +265,9 @@ def _build_new_zip(doc: HwpxDocument) -> bytes:
         "utf-8"
     )
     entries["Contents/content.hpf"] = T.content_hpf(
-        title=doc.title, section_count=len(doc.sections)
+        title=doc.title,
+        section_count=len(doc.sections),
+        images=images,
     ).encode("utf-8")
     # Prefer the template-aware header that create_hwpx pre-populates.
     header_bytes = doc.raw_zip.get(
@@ -298,7 +310,14 @@ def _collect_images(doc: HwpxDocument) -> list[dict]:
 
 def _render_section(section: Section) -> str:
     paras = [
-        {"text": p.text, "bold": p.bold, "image": p.image}
+        {
+            "text": p.text,
+            "bold": p.bold,
+            "image": p.image,
+            "heading_level": p.heading_level,
+            "align": p.align,
+            "page_break": p.page_break,
+        }
         for p in section.paragraphs
     ]
     section_content = T.section_xml(paras)

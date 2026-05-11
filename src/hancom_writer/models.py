@@ -41,6 +41,13 @@ class Paragraph:
     style_id: int = 0
     para_pr_id: int = 0
     image: InlineImage | None = None
+    # Typography hints — interpreted by the writer's section_xml builder.
+    # heading_level 1+ uses a larger bold charPr (charPr id=2 in default
+    # header). align maps to a paraPr index registered in the default
+    # header: 0=JUSTIFY, 1=CENTER, 2=RIGHT, 3=LEFT.
+    heading_level: int = 0
+    align: str = ""  # "" → use existing para_pr_id; otherwise LEFT/CENTER/RIGHT/JUSTIFY
+    page_break: bool = False
 
 
 @dataclass

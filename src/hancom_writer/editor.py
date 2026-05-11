@@ -21,16 +21,34 @@ def insert_text(
     section_index: int = 0,
     position: int = -1,
     style: int | str | styles.Style | None = None,
+    *,
+    bold: bool = False,
+    align: str = "",
+    heading_level: int = 0,
+    page_break: bool = False,
 ) -> HwpxDocument:
     """Insert a new paragraph. position == -1 appends to the end.
 
     `style` accepts a Style object, a numeric id, a Korean name (e.g. "개요 1"),
     or an English name (e.g. "Outline 1"). Leading/trailing whitespace and case
     are ignored.
+
+    Typography hints (interpreted by the writer's section_xml builder):
+      - bold: emit with bold charPr (only relevant when heading_level == 0)
+      - align: "" / "LEFT" / "CENTER" / "RIGHT" / "JUSTIFY"
+      - heading_level: 0 = body, 1 = sub-heading (14pt bold), 2 = title (22pt bold)
+      - page_break: force a page break before this paragraph
     """
     section = _require_section(doc, section_index)
     next_id = max((p.id for p in section.paragraphs), default=0) + 1
-    para = Paragraph(id=next_id, text=text)
+    para = Paragraph(
+        id=next_id,
+        text=text,
+        bold=bold,
+        align=align,
+        heading_level=heading_level,
+        page_break=page_break,
+    )
     if style is not None:
         _apply_style(para, styles.resolve_style(doc, style))
     if position == -1:
@@ -38,6 +56,29 @@ def insert_text(
     else:
         section.paragraphs.insert(position, para)
     return doc
+
+
+def insert_heading(
+    doc: HwpxDocument,
+    text: str,
+    level: int = 1,
+    section_index: int = 0,
+    *,
+    align: str = "",
+) -> HwpxDocument:
+    """Convenience: insert a heading paragraph (level 1 = subheading, 2 = title)."""
+    return insert_text(
+        doc,
+        text,
+        section_index=section_index,
+        heading_level=level,
+        align=align,
+    )
+
+
+def insert_page_break(doc: HwpxDocument, section_index: int = 0) -> HwpxDocument:
+    """Append an empty paragraph that starts on a new page."""
+    return insert_text(doc, "", section_index=section_index, page_break=True)
 
 
 def set_paragraph_style(
@@ -102,8 +143,8 @@ def insert_image(
 ) -> Paragraph:
     """Append a new paragraph carrying an inline image read from disk.
 
-    Thin wrapper over :func:`insert_image_bytes` — see that function for the
-    in-memory variant (callers without a filesystem path).
+    See ``insert_image_bytes`` for the in-memory variant; this is a thin
+    wrapper that resolves the path and forwards.
     """
     src = Path(image_path)
     if not src.exists():
@@ -125,6 +166,8 @@ def insert_image_bytes(
     width_mm: float,
     height_mm: float,
     section_index: int = 0,
+    *,
+    align: str = "",
 ) -> Paragraph:
     """Append a new paragraph carrying an inline image given as raw bytes.
 
@@ -135,6 +178,10 @@ def insert_image_bytes(
 
     `suffix` is the file extension including the leading dot (".png" /
     ".jpg" / ".jpeg"); it determines the media type and the BinData href.
+
+    `align` is "" / "LEFT" / "CENTER" / "RIGHT" — interpreted by the writer
+    to position the picture's paragraph on the page (essential for centered
+    cover logos).
 
     MVP scope: only fresh documents (``create_hwpx``). Inserting into a doc
     loaded from disk that already carries ``BinData/`` entries raises
@@ -179,7 +226,7 @@ def insert_image_bytes(
         height_mm=float(height_mm),
     )
     next_para_id = max((p.id for p in section.paragraphs), default=0) + 1
-    para = Paragraph(id=next_para_id, text="", image=image)
+    para = Paragraph(id=next_para_id, text="", image=image, align=align)
     section.paragraphs.append(para)
     return para
 

@@ -64,24 +64,41 @@ CONTAINER_XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>' \
     '</ocf:rootfiles>' \
     '</ocf:container>'
 
-CONTAINER_RDF = '<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>' \
-    '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">' \
-    '<rdf:Description rdf:about="">' \
-    '<ns0:hasPart xmlns:ns0="http://www.hancom.co.kr/hwpml/2016/meta/pkg#" rdf:resource="Contents/header.xml"/>' \
-    '</rdf:Description>' \
-    '<rdf:Description rdf:about="Contents/header.xml">' \
-    '<rdf:type rdf:resource="http://www.hancom.co.kr/hwpml/2016/meta/pkg#HeaderFile"/>' \
-    '</rdf:Description>' \
-    '<rdf:Description rdf:about="">' \
-    '<ns0:hasPart xmlns:ns0="http://www.hancom.co.kr/hwpml/2016/meta/pkg#" rdf:resource="Contents/section0.xml"/>' \
-    '</rdf:Description>' \
-    '<rdf:Description rdf:about="Contents/section0.xml">' \
-    '<rdf:type rdf:resource="http://www.hancom.co.kr/hwpml/2016/meta/pkg#SectionFile"/>' \
-    '</rdf:Description>' \
-    '<rdf:Description rdf:about="">' \
-    '<rdf:type rdf:resource="http://www.hancom.co.kr/hwpml/2016/meta/pkg#Document"/>' \
-    '</rdf:Description>' \
-    '</rdf:RDF>'
+def container_rdf(section_count: int = 1) -> str:
+    """Build META-INF/container.rdf with one entry per section file."""
+    parts = [
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>',
+        '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">',
+        '<rdf:Description rdf:about="">',
+        '<ns0:hasPart xmlns:ns0="http://www.hancom.co.kr/hwpml/2016/meta/pkg#" '
+        'rdf:resource="Contents/header.xml"/>',
+        '</rdf:Description>',
+        '<rdf:Description rdf:about="Contents/header.xml">',
+        '<rdf:type rdf:resource="http://www.hancom.co.kr/hwpml/2016/meta/pkg#HeaderFile"/>',
+        '</rdf:Description>',
+    ]
+    for i in range(section_count):
+        parts += [
+            '<rdf:Description rdf:about="">',
+            '<ns0:hasPart xmlns:ns0="http://www.hancom.co.kr/hwpml/2016/meta/pkg#" '
+            f'rdf:resource="Contents/section{i}.xml"/>',
+            '</rdf:Description>',
+            f'<rdf:Description rdf:about="Contents/section{i}.xml">',
+            '<rdf:type rdf:resource="http://www.hancom.co.kr/hwpml/2016/meta/pkg#SectionFile"/>',
+            '</rdf:Description>',
+        ]
+    parts += [
+        '<rdf:Description rdf:about="">',
+        '<rdf:type rdf:resource="http://www.hancom.co.kr/hwpml/2016/meta/pkg#Document"/>',
+        '</rdf:Description>',
+        '</rdf:RDF>',
+    ]
+    return "".join(parts)
+
+
+# Backwards-compat alias: the single-section default. Existing callers that
+# still reference the constant keep working.
+CONTAINER_RDF = container_rdf(1)
 
 MANIFEST_XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>' \
     '<odf:manifest xmlns:odf="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>'
@@ -151,35 +168,89 @@ def inject_bin_data_list(header_xml: bytes, images: list[dict]) -> bytes:
     return header_xml[:insert_at] + block + header_xml[insert_at:]
 
 
-def image_paragraph_xml(para_id: int, image: dict) -> str:
-    """Render a paragraph carrying an inline (treat-as-char) image (B-01).
+def image_paragraph_xml(
+    para_id: int, image: dict, align: str = ""
+) -> str:
+    """Render a paragraph carrying an inline (treat-as-char) image.
 
-    The image dict needs ``bin_data_id``, ``width_mm``, ``height_mm``. We
-    emit the minimum <hp:pic> markup that survives HWPX validators; richer
-    attributes (effects, rendering matrices) can be added later if Hancom
-    Viewer needs them.
+    The image dict needs ``bin_data_id``, ``width_mm``, ``height_mm``.
+
+    `align` picks the containing paragraph's paraPr — pass "CENTER" to put
+    the image in the middle of the page (essential for cover logos).
+
+    The <hp:pic> markup mirrors what Hancom Office itself emits (sample:
+    samples/gridi_최종.hwpx). Key points the previous minimal version was
+    missing:
+      - Image is referenced via ``<hc:img binaryItemIDRef="imageN"/>``,
+        looking up the ``opf:item id="imageN"`` registered in content.hpf —
+        NOT just via the header's binDataList.
+      - hp:imgRect / hp:imgClip / hp:inMargin / hp:imgDim describe the
+        visible/clipped rectangle; without them Hancom Office loads the
+        BinData but never draws the picture.
+      - hp:sz and hp:pos sit AT THE END of <hp:pic> (not at the start),
+        positioning the picture within its run.
     """
     width = int(image["width_mm"] * _MM_TO_HWPUNIT)
     height = int(image["height_mm"] * _MM_TO_HWPUNIT)
     bin_id = image["bin_data_id"]
+    bin_ref = f"image{bin_id}"
+    # Hancom Office demands a unique non-zero `id` and `instid` on hp:pic
+    # — leaving instid="" makes the picture silently skipped on render.
+    # Use a large offset derived from bin_id so multiple images on a page
+    # stay distinct.
+    pic_id = 1_000_000_000 + bin_id * 1000 + para_id
+    inst_id = pic_id + 7
+    para_pr = {"CENTER": "1", "RIGHT": "2", "LEFT": "3"}.get(
+        (align or "").upper(), "0"
+    )
     return (
-        f'<hp:p id="{para_id}" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0">'
+        f'<hp:p id="{para_id}" paraPrIDRef="{para_pr}" styleIDRef="0"'
+        f' pageBreak="0" columnBreak="0" merged="0">'
         f'<hp:run charPrIDRef="0">'
-        f'<hp:pic id="{para_id}" zOrder="0" numberingType="PICTURE"'
+        # Attrs match the 미메시스 cover output (treatAsChar inline image).
+        f'<hp:pic id="{pic_id}" zOrder="1" numberingType="PICTURE"'
         f' textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0"'
-        f' dropcapstyle="None" href="" groupLevel="0" instid="">'
+        f' dropcapstyle="None" href="" groupLevel="0" instid="{inst_id}"'
+        f' reverse="0">'
         f'<hp:offset x="0" y="0"/>'
         f'<hp:orgSz width="{width}" height="{height}"/>'
         f'<hp:curSz width="{width}" height="{height}"/>'
         f'<hp:flip horizontal="0" vertical="0"/>'
-        f'<hp:rotationInfo angle="0" centerX="0" centerY="0"/>'
+        f'<hp:rotationInfo angle="0" centerX="{width // 2}" centerY="{height // 2}"'
+        f' rotateimage="1"/>'
         f'<hp:renderingInfo>'
-        f'<hc:transMatrix e1="1.0" e2="0.0" e3="0.0" e4="0.0" e5="1.0" e6="0.0"/>'
-        f'<hc:scaMatrix e1="1.0" e2="0.0" e3="0.0" e4="0.0" e5="1.0" e6="0.0"/>'
-        f'<hc:rotMatrix e1="1.0" e2="0.0" e3="0.0" e4="0.0" e5="1.0" e6="0.0"/>'
+        f'<hc:transMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/>'
+        f'<hc:scaMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/>'
+        f'<hc:rotMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/>'
         f'</hp:renderingInfo>'
-        f'<hp:img binDataIDRef="{bin_id}" bright="0" contrast="0" effect="REAL_PIC"/>'
+        f'<hp:imgRect>'
+        f'<hc:pt0 x="0" y="0"/>'
+        f'<hc:pt1 x="{width}" y="0"/>'
+        f'<hc:pt2 x="{width}" y="{height}"/>'
+        f'<hc:pt3 x="0" y="{height}"/>'
+        f'</hp:imgRect>'
+        # imgClip is the visible rectangle in image coordinates, NOT a margin.
+        # right=width, bottom=height shows the whole image; 0/0/0/0 collapses
+        # the visible rect to a single point and Hancom skips painting.
+        f'<hp:imgClip left="0" right="{width}" top="0" bottom="{height}"/>'
+        f'<hp:inMargin left="0" right="0" top="0" bottom="0"/>'
+        f'<hp:imgDim dimwidth="{width}" dimheight="{height}"/>'
+        f'<hc:img binaryItemIDRef="{bin_ref}" bright="0" contrast="0"'
+        f' effect="REAL_PIC" alpha="0"/>'
+        f'<hp:effects/>'
+        f'<hp:sz width="{width}" widthRelTo="ABSOLUTE"'
+        f' height="{height}" heightRelTo="ABSOLUTE" protect="0"/>'
+        f'<hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1"'
+        f' allowOverlap="0" holdAnchorAndSO="0"'
+        f' vertRelTo="PARA" horzRelTo="COLUMN"'
+        f' vertAlign="TOP" horzAlign="LEFT"'
+        f' vertOffset="0" horzOffset="0"/>'
+        f'<hp:outMargin left="0" right="0" top="0" bottom="0"/>'
         f'</hp:pic>'
+        # Empty <hp:t/> after the picture — mimics the real Hancom Office
+        # pattern (samples/mimesis...). Without this trailing text node the
+        # run is "picture-only" and Hancom silently skips rendering.
+        f'<hp:t/>'
         f'</hp:run>'
         f'</hp:p>'
     )
@@ -189,25 +260,40 @@ HEADER_SCRIPTS = 'var Documents = XHwpDocuments;\nvar Document = Documents.Activ
 SOURCE_SCRIPTS = 'function OnDocument_New()\n{\n}\nfunction OnDocument_Open()\n{\n}\n'.encode('utf-16-le')
 
 
-def content_hpf(title: str = "Untitled", section_count: int = 1) -> str:
+def content_hpf(
+    title: str = "Untitled",
+    section_count: int = 1,
+    images: list[dict] | None = None,
+) -> str:
+    # Match Hancom-generated content.hpf: spine carries only header + each
+    # section file; settings is registered in manifest but not in spine.
+    # Scripts files are zip-only resources and don't belong in either spine
+    # or manifest (Hancom Office rejects files that list them in spine).
+    #
+    # Each embedded image needs its own <opf:item id="imageN"> entry —
+    # <hc:img binaryItemIDRef="imageN"/> in the section uses that string id
+    # to resolve the BinData/ file. Without the manifest entry the picture
+    # never paints, even if header.xml's binDataList has the same href.
     items = [
         '<opf:item id="header" href="Contents/header.xml" media-type="application/xml"/>',
     ]
     spine_refs = [
-        '<opf:itemref idref="header" linear="yes"/>',
+        '<opf:itemref idref="header"/>',
     ]
     for i in range(section_count):
         items.append(
             f'<opf:item id="section{i}" href="Contents/section{i}.xml" media-type="application/xml"/>'
         )
-        spine_refs.append(f'<opf:itemref idref="section{i}" linear="yes"/>')
+        spine_refs.append(f'<opf:itemref idref="section{i}"/>')
 
-    items.append('<opf:item id="headersc" href="Scripts/headerScripts" media-type="application/x-javascript ;charset=utf-16"/>')
-    items.append('<opf:item id="sourcesc" href="Scripts/sourceScripts" media-type="application/x-javascript ;charset=utf-16"/>')
+    for img in images or []:
+        items.append(
+            f'<opf:item id="image{img["bin_data_id"]}"'
+            f' href="{img["href"]}"'
+            f' media-type="{img["media_type"]}" isEmbeded="1"/>'
+        )
+
     items.append('<opf:item id="settings" href="settings.xml" media-type="application/xml"/>')
-
-    spine_refs.append('<opf:itemref idref="headersc" linear="yes"/>')
-    spine_refs.append('<opf:itemref idref="sourcesc" linear="yes"/>')
 
     title_escaped = title.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
@@ -308,7 +394,8 @@ def _header_xml(styles_block: str) -> str:
         '<hc:fillBrush><hc:winBrush faceColor="none" hatchColor="#FFFFFF" alpha="0"/></hc:fillBrush>'
         '</hh:borderFill>'
         '</hh:borderFills>'
-        '<hh:charProperties itemCnt="2">'
+        '<hh:charProperties itemCnt="5">'
+        # id=0: body 10pt regular
         '<hh:charPr id="0" height="1000" textColor="#000000" shadeColor="none" useFontSpace="0" useKerning="0">'
         '<hh:fontRef hangul="0" latin="0" hanja="0" japanese="0" other="0" symbol="0" user="0"/>'
         '<hh:ratio hangul="100" latin="100" hanja="100" japanese="100" other="100" symbol="100" user="100"/>'
@@ -319,6 +406,7 @@ def _header_xml(styles_block: str) -> str:
         '<hh:outline type="NONE"/>'
         '<hh:shadow type="NONE" color="#B2B2B2" offsetX="10" offsetY="10"/>'
         '</hh:charPr>'
+        # id=1: body 10pt bold
         '<hh:charPr id="1" height="1000" textColor="#000000" shadeColor="none" useFontSpace="0" useKerning="0">'
         '<hh:fontRef hangul="0" latin="0" hanja="0" japanese="0" other="0" symbol="0" user="0"/>'
         '<hh:ratio hangul="100" latin="100" hanja="100" japanese="100" other="100" symbol="100" user="100"/>'
@@ -330,13 +418,89 @@ def _header_xml(styles_block: str) -> str:
         '<hh:outline type="NONE"/>'
         '<hh:shadow type="NONE" color="#B2B2B2" offsetX="10" offsetY="10"/>'
         '</hh:charPr>'
+        # id=2: heading-level-1 (subheading) — 14pt bold (two sizes up from 10pt body)
+        '<hh:charPr id="2" height="1400" textColor="#000000" shadeColor="none" useFontSpace="0" useKerning="0">'
+        '<hh:fontRef hangul="0" latin="0" hanja="0" japanese="0" other="0" symbol="0" user="0"/>'
+        '<hh:ratio hangul="100" latin="100" hanja="100" japanese="100" other="100" symbol="100" user="100"/>'
+        '<hh:spacing hangul="0" latin="0" hanja="0" japanese="0" other="0" symbol="0" user="0"/>'
+        '<hh:relSz hangul="100" latin="100" hanja="100" japanese="100" other="100" symbol="100" user="100"/>'
+        '<hh:offset hangul="0" latin="0" hanja="0" japanese="0" other="0" symbol="0" user="0"/>'
+        '<hh:bold/>'
+        '<hh:strikeout shape="NONE" color="#000000"/>'
+        '<hh:outline type="NONE"/>'
+        '<hh:shadow type="NONE" color="#B2B2B2" offsetX="10" offsetY="10"/>'
+        '</hh:charPr>'
+        # id=3: body title — 22pt bold
+        '<hh:charPr id="3" height="2200" textColor="#000000" shadeColor="none" useFontSpace="0" useKerning="0">'
+        '<hh:fontRef hangul="0" latin="0" hanja="0" japanese="0" other="0" symbol="0" user="0"/>'
+        '<hh:ratio hangul="100" latin="100" hanja="100" japanese="100" other="100" symbol="100" user="100"/>'
+        '<hh:spacing hangul="0" latin="0" hanja="0" japanese="0" other="0" symbol="0" user="0"/>'
+        '<hh:relSz hangul="100" latin="100" hanja="100" japanese="100" other="100" symbol="100" user="100"/>'
+        '<hh:offset hangul="0" latin="0" hanja="0" japanese="0" other="0" symbol="0" user="0"/>'
+        '<hh:bold/>'
+        '<hh:strikeout shape="NONE" color="#000000"/>'
+        '<hh:outline type="NONE"/>'
+        '<hh:shadow type="NONE" color="#B2B2B2" offsetX="10" offsetY="10"/>'
+        '</hh:charPr>'
+        # id=4: cover subject title — 26pt regular (matches 미메시스 보고서 표지)
+        '<hh:charPr id="4" height="2600" textColor="#000000" shadeColor="none" useFontSpace="0" useKerning="0">'
+        '<hh:fontRef hangul="0" latin="0" hanja="0" japanese="0" other="0" symbol="0" user="0"/>'
+        '<hh:ratio hangul="100" latin="100" hanja="100" japanese="100" other="100" symbol="100" user="100"/>'
+        '<hh:spacing hangul="0" latin="0" hanja="0" japanese="0" other="0" symbol="0" user="0"/>'
+        '<hh:relSz hangul="100" latin="100" hanja="100" japanese="100" other="100" symbol="100" user="100"/>'
+        '<hh:offset hangul="0" latin="0" hanja="0" japanese="0" other="0" symbol="0" user="0"/>'
+        '<hh:strikeout shape="NONE" color="#000000"/>'
+        '<hh:outline type="NONE"/>'
+        '<hh:shadow type="NONE" color="#B2B2B2" offsetX="10" offsetY="10"/>'
+        '</hh:charPr>'
         '</hh:charProperties>'
         '<hh:tabProperties itemCnt="1">'
         '<hh:tabPr id="0" autoTabLeft="1" autoTabRight="1"/>'
         '</hh:tabProperties>'
-        '<hh:paraProperties itemCnt="1">'
+        # paraPr index used by section_xml:
+        #   0 = JUSTIFY  (default body)
+        #   1 = CENTER   (titles, cover lines)
+        #   2 = RIGHT    (right-aligned info blocks)
+        #   3 = LEFT     (plain left-aligned)
+        '<hh:paraProperties itemCnt="4">'
         '<hh:paraPr id="0" tabPrIDRef="0">'
         '<hh:align horizontal="JUSTIFY" vertical="BASELINE"/>'
+        '<hh:heading type="NONE" idRef="0" level="0"/>'
+        '<hh:margin>'
+        '<hc:intent value="0" unit="HWPUNIT"/>'
+        '<hc:left value="0" unit="HWPUNIT"/>'
+        '<hc:right value="0" unit="HWPUNIT"/>'
+        '<hc:prev value="0" unit="HWPUNIT"/>'
+        '<hc:next value="0" unit="HWPUNIT"/>'
+        '</hh:margin>'
+        '<hh:lineSpacing type="PERCENT" value="160" unit="HWPUNIT"/>'
+        '</hh:paraPr>'
+        '<hh:paraPr id="1" tabPrIDRef="0">'
+        '<hh:align horizontal="CENTER" vertical="BASELINE"/>'
+        '<hh:heading type="NONE" idRef="0" level="0"/>'
+        '<hh:margin>'
+        '<hc:intent value="0" unit="HWPUNIT"/>'
+        '<hc:left value="0" unit="HWPUNIT"/>'
+        '<hc:right value="0" unit="HWPUNIT"/>'
+        '<hc:prev value="0" unit="HWPUNIT"/>'
+        '<hc:next value="0" unit="HWPUNIT"/>'
+        '</hh:margin>'
+        '<hh:lineSpacing type="PERCENT" value="160" unit="HWPUNIT"/>'
+        '</hh:paraPr>'
+        '<hh:paraPr id="2" tabPrIDRef="0">'
+        '<hh:align horizontal="RIGHT" vertical="BASELINE"/>'
+        '<hh:heading type="NONE" idRef="0" level="0"/>'
+        '<hh:margin>'
+        '<hc:intent value="0" unit="HWPUNIT"/>'
+        '<hc:left value="0" unit="HWPUNIT"/>'
+        '<hc:right value="0" unit="HWPUNIT"/>'
+        '<hc:prev value="0" unit="HWPUNIT"/>'
+        '<hc:next value="0" unit="HWPUNIT"/>'
+        '</hh:margin>'
+        '<hh:lineSpacing type="PERCENT" value="160" unit="HWPUNIT"/>'
+        '</hh:paraPr>'
+        '<hh:paraPr id="3" tabPrIDRef="0">'
+        '<hh:align horizontal="LEFT" vertical="BASELINE"/>'
         '<hh:heading type="NONE" idRef="0" level="0"/>'
         '<hh:margin>'
         '<hc:intent value="0" unit="HWPUNIT"/>'
@@ -514,13 +678,21 @@ def section_xml(paragraphs: list[dict] | None = None) -> str:
                 # B-01: render an inline picture instead of a text run. Accepts
                 # either a dict or an InlineImage dataclass via __dict__.
                 img_dict = image if isinstance(image, dict) else image.__dict__
-                para_xml_parts.append(image_paragraph_xml(i, img_dict))
+                para_xml_parts.append(
+                    image_paragraph_xml(i, img_dict, align=p.get("align", ""))
+                )
                 continue
             text = p.get("text", "")
-            char_pr = "1" if p.get("bold") else "0"
+            char_pr = _pick_char_pr(
+                heading_level=int(p.get("heading_level", 0) or 0),
+                bold=bool(p.get("bold")),
+            )
+            para_pr = _pick_para_pr(p.get("align", ""))
+            page_break = "1" if p.get("page_break") else "0"
             text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
             para_xml_parts.append(
-                f'<hp:p id="{i}" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0">'
+                f'<hp:p id="{i}" paraPrIDRef="{para_pr}" styleIDRef="0"'
+                f' pageBreak="{page_break}" columnBreak="0" merged="0">'
                 f'<hp:run charPrIDRef="{char_pr}">'
                 f'<hp:t>{text}</hp:t>'
                 f'</hp:run>'
@@ -531,23 +703,79 @@ def section_xml(paragraphs: list[dict] | None = None) -> str:
     return f'<?xml version="1.0" encoding="UTF-8" standalone="yes" ?><hs:sec {ALL_NS}>{body}</hs:sec>'
 
 
+# charPr ids registered in DEFAULT_HEADER_XML:
+#   0 = body regular 10pt
+#   1 = body bold 10pt
+#   2 = subheading 14pt bold       (heading_level=1)
+#   3 = body title 22pt bold       (heading_level=2)
+#   4 = cover subject 26pt regular (heading_level=3, 미메시스 표지 톤)
+def _pick_char_pr(heading_level: int, bold: bool) -> str:
+    if heading_level >= 3:
+        return "4"
+    if heading_level == 2:
+        return "3"
+    if heading_level == 1:
+        return "2"
+    if bold:
+        return "1"
+    return "0"
+
+
+# paraPr ids registered in DEFAULT_HEADER_XML:
+#   0 = JUSTIFY, 1 = CENTER, 2 = RIGHT, 3 = LEFT
+def _pick_para_pr(align: str) -> str:
+    a = (align or "").strip().upper()
+    if a == "CENTER":
+        return "1"
+    if a == "RIGHT":
+        return "2"
+    if a == "LEFT":
+        return "3"
+    return "0"
+
+
 def table_paragraph_xml(
     para_id: int,
     table_id: int,
     rows: list[list[str]],
     col_widths: list[int] | None = None,
+    total_width: int | None = None,
+    align: str = "CENTER",
 ) -> str:
-    """Generate a paragraph containing a table."""
+    """Generate a paragraph containing a table.
+
+    `total_width` defaults to 78% of the A4 body width (~33000 HWPUNIT), which
+    matches the 미메시스 reference cover table. For 4-column layouts where
+    `col_widths` is omitted the default is a label/value 1:2 alternation —
+    appropriate for cover info tables. Pass explicit widths for other shapes.
+
+    `align` controls horizontal positioning of the table on the page via the
+    containing paragraph's paraPrIDRef. CENTER/RIGHT/LEFT/JUSTIFY map to the
+    paraPr entries registered in DEFAULT_HEADER_XML.
+    """
     if not rows:
         return ""
 
     num_cols = len(rows[0])
     num_rows = len(rows)
-    total_width = 42520  # A4 body width in HWPUNIT
+    body_width = 42520  # A4 body width in HWPUNIT
+    if total_width is None:
+        total_width = int(body_width * 0.78)  # ~33180
 
     if col_widths is None:
-        col_widths = [total_width // num_cols] * num_cols
+        if num_cols == 4:
+            # Label/value alternation: 1 / 2 / 1 / 2.
+            unit = total_width // 6
+            col_widths = [unit, 2 * unit, unit, 2 * unit]
+        else:
+            col_widths = [total_width // num_cols] * num_cols
+        # Absorb any remainder into the last column so the row sums exactly.
         col_widths[-1] = total_width - sum(col_widths[:-1])
+
+    # Map align → paraPrIDRef (same ids as _pick_para_pr above).
+    para_pr = {"CENTER": "1", "RIGHT": "2", "LEFT": "3"}.get(
+        (align or "").upper(), "0"
+    )
 
     row_height = 1800
 
@@ -578,7 +806,8 @@ def table_paragraph_xml(
     table_height = row_height * num_rows
 
     return (
-        f'<hp:p id="{para_id}" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0">'
+        f'<hp:p id="{para_id}" paraPrIDRef="{para_pr}" styleIDRef="0"'
+        f' pageBreak="0" columnBreak="0" merged="0">'
         f'<hp:run charPrIDRef="0">'
         f'<hp:tbl id="{table_id}" numberingType="TABLE"'
         f' textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES"'
