@@ -14,6 +14,7 @@ Supported patches so far:
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -60,7 +61,7 @@ def _run_java_dumper(main_class: str, jar: Path, hwp_path: str, *, timeout: int)
     if shutil.which("java") is None:
         raise RuntimeError("java runtime not found in PATH")
 
-    classpath = f"{HWPLIB_JAR}:{jar}"
+    classpath = f"{HWPLIB_JAR}{os.pathsep}{jar}"
     result = subprocess.run(
         ["java", "-cp", classpath, main_class, hwp_path],
         capture_output=True,
